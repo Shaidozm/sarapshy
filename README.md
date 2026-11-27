@@ -30,6 +30,7 @@ python -m sarapshy examples/requirements.md reports/report.md
 | `--provider openai` | любой OpenAI-совместимый API: OpenAI, OpenRouter, Ollama, vLLM (см. `.env.example`) |
 | `--offline` | без LLM — только детерминированные проверки (работает без ключа) |
 | `--no-cache` | не брать ответы LLM из кэша `.cache/` |
+| `--fail-on critical` | quality gate для CI/CD: код выхода 4 при критичных дефектах |
 
 **Модель, на которой сделан приложенный отчёт:** `gemini-3.5-flash-lite` (бесплатный тариф Google AI Studio). Платный ключ не нужен.
 

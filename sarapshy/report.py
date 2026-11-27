@@ -34,6 +34,14 @@ def _finding_md(f: Finding) -> list[str]:
     return out
 
 
+def quality_index(r: Report) -> int:
+    """Индекс качества документа 0–100: штраф за дефекты, нормированный на число требований."""
+    w = {"critical": 10, "major": 4, "minor": 1}
+    penalty = sum(w.get(f.severity, 1) for f in r.findings)
+    n = max(len(r.requirements), 1)
+    return max(0, min(100, round(100 - 100 * penalty / (penalty + 4 * n))))
+
+
 def render_md(r: Report) -> str:
     sev = Counter(f.severity for f in r.findings)
     by_crit = Counter(f.criterion for f in r.findings)
@@ -41,6 +49,7 @@ def render_md(r: Report) -> str:
     L: list[str] = []
     L += [f"# Отчёт о проверке требований", "",
           f"**Документ:** {r.doc_title}  ", f"**Агент:** Sarapshy {r.agent_version}  ",
+          f"**Индекс качества документа:** {quality_index(r)}/100  ",
           f"**Итог:** {'⛔' if r.verdict == 'Нет' else ('⚠️' if r.verdict.startswith('С') else '✅')} "
           f"**{r.verdict}** — {'начинать разработку и тестирование нельзя' if r.verdict == 'Нет' else ('можно начинать после исправления существенных замечаний' if r.verdict.startswith('С') else 'можно начинать')}", ""]
 
@@ -148,6 +157,7 @@ def render_md(r: Report) -> str:
     # 7. Сводка
     crit = [f for f in r.findings if f.severity == "critical"]
     L += ["## 7. Сводка", "", "| Показатель | Значение |", "| :--- | :--- |",
+          f"| Индекс качества документа (0–100) | {quality_index(r)} |",
           f"| Требований выделено | {len(r.requirements)} |",
           f"| Требований с замечаниями | {len(reqs_with)} |",
           f"| Замечаний всего (подтверждённых цитатой) | {len(r.findings)} |",

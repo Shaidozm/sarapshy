@@ -21,6 +21,8 @@ def main(argv=None) -> int:
     p.add_argument("--provider", choices=["gemini", "openai"], help="провайдер LLM (по умолчанию gemini)")
     p.add_argument("--offline", action="store_true", help="без LLM: только детерминированные проверки")
     p.add_argument("--no-cache", action="store_true", help="не использовать кэш ответов LLM")
+    p.add_argument("--fail-on", choices=["critical", "major"], help="quality gate для CI/CD: код выхода 4, "
+                   "если в документе есть дефекты этого уровня или выше")
     p.add_argument("--quiet", action="store_true", help="меньше вывода")
     a = p.parse_args(argv)
 
@@ -51,6 +53,11 @@ def main(argv=None) -> int:
           f"(критичных {crit}). Итог: {rep.verdict}.")
     for f in files:
         print(f"  отчёт: {f}")
+    if a.fail_on:
+        levels = ["critical"] if a.fail_on == "critical" else ["critical", "major"]
+        if any(f.severity in levels for f in rep.findings):
+            print(f"Quality gate: найдены дефекты уровня {a.fail_on} — код выхода 4.")
+            return 4
     return 0
 
 
