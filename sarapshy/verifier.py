@@ -54,7 +54,7 @@ class Locator:
                 best = (i, ratio)
         if best[1] >= 0.72:
             return best[0], self.doc.lines[best[0] - 1].strip(), round(best[1], 2)
-        return 0, quote, round(best[1], 2)
+        return 0, quote, 0.0
 
     def _exact_span(self, line_no: int, quote: str) -> str:
         line = self.doc.lines[line_no - 1]

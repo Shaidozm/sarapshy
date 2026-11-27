@@ -58,13 +58,16 @@ class LLM:
         self.max_retries = max_retries
         self.verbose = verbose
         self.stats = LLMStats()
+        self.fallbacks: list[str] = []
+        self.models_used: list[str] = [model]
         self._client = None
         if provider == "gemini":
-            if not api_key:
+            if not api_key or "your_" in api_key:
                 raise LLMError("Не задан GEMINI_API_KEY (см. .env.example).")
             from google import genai
+            from google.genai import types
 
-            self._client = genai.Client(api_key=api_key)
+            self._client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=240_000))
         elif provider == "openai":
             if not base_url:
                 self.base_url = "https://api.openai.com/v1"
@@ -73,7 +76,8 @@ class LLM:
 
     @property
     def label(self) -> str:
-        return f"{self.provider}:{self.model}"
+        used = list(dict.fromkeys(self.models_used))
+        return f"{self.provider}:{self.model}" if len(used) <= 1 else f"{self.provider}:{' → '.join(used)}"
 
     def _say(self, msg: str):
         self.stats.log.append(msg)
@@ -118,7 +122,7 @@ class LLM:
 
     # ------------------------------------------------------------------ public
     def json(self, system: str, user: str, step: str):
-        key = hashlib.sha256(f"{self.label}\n{self.temperature}\n{system}\n{user}".encode("utf-8")).hexdigest()[:24]
+        key = hashlib.sha256(f"{self.provider}:{self.models_used[0]}\n{self.temperature}\n{system}\n{user}".encode("utf-8")).hexdigest()[:24]
         cache_file = self.cache_dir / f"{key}.json"
         if self.use_cache and cache_file.exists():
             self.stats.cached += 1
@@ -152,18 +156,39 @@ class LLM:
                 wait = max(delay, float(m.group(1)) + 1) if m else delay
                 if "API key not valid" in msg or "PERMISSION_DENIED" in msg or "401" in msg[:40]:
                     raise LLMError(f"Ключ LLM отклонён провайдером: {msg[:200]}") from e
+                if "NOT_FOUND" in msg or msg.startswith("404"):
+                    raise LLMError(f"Модель «{self.model}» недоступна: {msg[:300]}. Укажите другую в .env "
+                                   f"(GEMINI_MODEL) или через --model.") from e
+                if ("UNAVAILABLE" in msg or "503" in msg[:10] or "timed out" in msg.lower()) and self.fallbacks:
+                    old, self.model = self.model, self.fallbacks.pop(0)
+                    self.models_used.append(self.model)
+                    self._say(f"{step}: модель {old} перегружена/не ответила — переключаюсь на {self.model}")
+                    continue
                 self._say(f"{step}: попытка {attempt} не удалась ({msg[:120]}); пауза {wait:.0f} c")
                 time.sleep(wait)
                 delay = min(delay * 2, 90)
         raise LLMError(f"{step}: LLM не ответил после {self.max_retries} попыток: {last_err}")
 
 
+def strong_from_env(fast: LLM, model: str | None = None) -> LLM:
+    """Более сильная модель для шагов анализа; при перегрузке — откат на быструю."""
+    name = model or os.getenv("GEMINI_STRONG_MODEL") if fast.provider == "gemini" else None
+    if not name or name == fast.model:
+        return fast
+    llm = LLM("gemini", name, api_key=fast.api_key, use_cache=fast.use_cache, verbose=fast.verbose)
+    llm.fallbacks = [fast.model]
+    return llm
+
+
 def from_env(model: str | None = None, provider: str | None = None, use_cache: bool = True,
              verbose: bool = True) -> LLM:
     provider = (provider or os.getenv("LLM_PROVIDER") or "gemini").lower()
     if provider == "gemini":
-        return LLM("gemini", model or os.getenv("GEMINI_MODEL") or "gemini-2.5-flash",
-                   api_key=os.getenv("GEMINI_API_KEY"), use_cache=use_cache, verbose=verbose)
+        llm = LLM("gemini", model or os.getenv("GEMINI_MODEL") or "gemini-3.5-flash-lite",
+                  api_key=os.getenv("GEMINI_API_KEY"), use_cache=use_cache, verbose=verbose)
+        fb = os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.1-flash-lite,gemini-3.6-flash")
+        llm.fallbacks = [m.strip() for m in fb.split(",") if m.strip() and m.strip() != llm.model]
+        return llm
     return LLM("openai", model or os.getenv("OPENAI_MODEL") or "gpt-4o-mini",
                api_key=os.getenv("OPENAI_API_KEY"), base_url=os.getenv("OPENAI_BASE_URL"),
                use_cache=use_cache, verbose=verbose)

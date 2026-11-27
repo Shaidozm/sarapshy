@@ -101,14 +101,21 @@ def extract_offline(doc: Document) -> list[Requirement]:
 
 
 # --------------------------------------------------------------------------- шаг 4
-def assess(doc: Document, reqs: list[Requirement], llm: LLM, batch: int = 12):
+def assess(doc: Document, reqs: list[Requirement], llm: LLM, batch: int = 7):
+    from concurrent.futures import ThreadPoolExecutor
+
+    parts = [reqs[b:b + batch] for b in range(0, len(reqs), batch)]
+
+    def one(part):
+        return part, llm.json(prompts.SYSTEM, prompts.ASSESS.format(
+            criteria=prompts.criteria(), checklist=prompts.CHECKLIST, reqs=_reqs_block(part), doc=doc.numbered()),
+            f"Проверка требований {part[0].rid}–{part[-1].rid}")
+
     assessments: list[ReqAssessment] = []
     findings: list[Finding] = []
-    for b in range(0, len(reqs), batch):
-        part = reqs[b:b + batch]
-        data = llm.json(prompts.SYSTEM, prompts.ASSESS.format(criteria=prompts.criteria(), reqs=_reqs_block(part),
-                                                              doc=doc.numbered()),
-                        f"Проверка требований {part[0].rid}–{part[-1].rid}")
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        results = list(ex.map(one, parts))
+    for part, data in results:
         for a in data.get("assessments", []):
             rid = a.get("rid")
             if rid not in {r.rid for r in part}:
@@ -124,12 +131,13 @@ def assess(doc: Document, reqs: list[Requirement], llm: LLM, batch: int = 12):
                                         problem=str(f.get("problem", "")),
                                         recommendation=str(f.get("recommendation", "")),
                                         question=str(f.get("question", ""))))
+    assessments.sort(key=lambda a: a.rid)
     return assessments, findings
 
 
 # --------------------------------------------------------------------------- шаг 5
 def assess_set(doc: Document, reqs: list[Requirement], llm: LLM):
-    data = llm.json(prompts.SYSTEM, prompts.SET.format(criteria=prompts.criteria(), reqs=_reqs_block(reqs),
+    data = llm.json(prompts.SYSTEM, prompts.SET.format(criteria=prompts.criteria(), checklist=prompts.CHECKLIST, reqs=_reqs_block(reqs),
                                                        doc=doc.numbered()), "Проверка набора требований")
     verdicts = []
     for key in SET:
@@ -212,7 +220,8 @@ def final_verdict(findings: list[Finding], reqs: list[Requirement], tests: list[
 
 
 # --------------------------------------------------------------------------- run
-def run(path: str, llm: LLM | None, offline: bool = False) -> Report:
+def run(path: str, llm: LLM | None, offline: bool = False, strong: LLM | None = None) -> Report:
+    strong = strong or llm
     t0 = time.time()
     log: list[str] = []
 
@@ -235,10 +244,10 @@ def run(path: str, llm: LLM | None, offline: bool = False) -> Report:
     assessments, req_findings, set_verdicts, set_findings, coverage = [], [], [], [], []
     if not offline and llm is not None:
         step("[4/7] Проверка каждого требования по 9 критериям ISO/IEC/IEEE 29148")
-        assessments, req_findings = assess(doc, reqs, llm)
+        assessments, req_findings = assess(doc, reqs, strong)
         step(f"      замечаний: {len(req_findings)}")
         step("[5/7] Проверка набора требований и трассируемости")
-        set_verdicts, set_findings, coverage = assess_set(doc, reqs, llm)
+        set_verdicts, set_findings, coverage = assess_set(doc, reqs, strong)
         step(f"      замечаний уровня набора: {len(set_findings)}")
     else:
         step("[4/7] [5/7] Пропущено: офлайн-режим (без LLM)")
@@ -260,7 +269,7 @@ def run(path: str, llm: LLM | None, offline: bool = False) -> Report:
     tests, questions = [], []
     if not offline and llm is not None:
         step("[7/7] Тест-зонд, уточняющие вопросы и итоговый вердикт")
-        tests, questions = probe(doc, reqs, verified, llm)
+        tests, questions = probe(doc, reqs, verified, strong)
     else:
         step("[7/7] Итоговый вердикт (по правилам)")
         questions = [Question(f"Q-{i:02d}", "high" if f.severity == "critical" else "medium", f.question,
@@ -270,15 +279,21 @@ def run(path: str, llm: LLM | None, offline: bool = False) -> Report:
     return Report(
         doc_title=doc.title, doc_path=str(doc.path), doc_sha256=doc.sha256, doc_format=doc.fmt,
         doc_lines=len(doc.lines), run_at=datetime.now(ALMATY).strftime("%Y-%m-%d %H:%M:%S (UTC+5)"),
-        model=(llm.label if llm and not offline else "нет (офлайн-режим: только детерминированные проверки)"),
+        model=((f"анализ: {strong.label}; нарезка/критик/вердикт: {llm.label}" if strong is not llm else llm.label)
+               if llm and not offline else "нет (офлайн-режим: только детерминированные проверки)"),
         agent_version=agent_version(), duration_s=round(time.time() - t0, 1),
-        llm_calls=llm.stats.calls if llm else 0, llm_cached=llm.stats.cached if llm else 0,
-        tokens_in=llm.stats.input_tokens if llm else 0, tokens_out=llm.stats.output_tokens if llm else 0,
+        llm_calls=sum(x.stats.calls for x in _llms(llm, strong)), llm_cached=sum(x.stats.cached for x in _llms(llm, strong)),
+        tokens_in=sum(x.stats.input_tokens for x in _llms(llm, strong)),
+        tokens_out=sum(x.stats.output_tokens for x in _llms(llm, strong)),
         requirements=reqs, assessments=assessments, findings=verified, set_verdicts=set_verdicts,
         questions=questions, tests=tests, coverage=coverage, verdict=verdict, verdict_reason=reason,
         fix_first=fix_first, unverified=unverified + dropped, mode="offline" if offline or llm is None else "full",
         pipeline_log=log,
     )
+
+
+def _llms(a, b):
+    return [x for x in dict.fromkeys([a, b]) if x is not None]
 
 
 def save_json(report: Report, path: Path):

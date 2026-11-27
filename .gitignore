@@ -5,3 +5,6 @@ __pycache__/
 venv/
 .cache/
 reports/offline_report.*
+/*.docx
+run.log
+examples/requirements.pdf

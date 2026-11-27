@@ -41,9 +41,9 @@ class Document:
 
 
 def _read_pdf(path: Path) -> str:
-    import fitz  # PyMuPDF
+    import pymupdf
 
-    with fitz.open(path) as pdf:
+    with pymupdf.open(path) as pdf:
         return "\n".join(page.get_text("text") for page in pdf)
 
 
@@ -88,6 +88,7 @@ def load(path: str | Path) -> Document:
         m = re.match(r"^(#{1,6})\s+(.*)$", ln)
         if m:
             sections.append((i, len(m.group(1)), m.group(2).strip()))
-    title = next((t for _, lvl, t in sections if lvl == 1), p.stem)
+    title = next((t for _, lvl, t in sections if lvl == 1), None) or \
+        next((ln.strip() for ln in lines if len(ln.strip()) > 3), p.stem)
     return Document(path=p, title=title, lines=lines,
                     sha256=hashlib.sha256(raw.encode("utf-8")).hexdigest(), fmt=fmt, sections=sections)

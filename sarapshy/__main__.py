@@ -7,15 +7,17 @@ from pathlib import Path
 
 
 def main(argv=None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(
         prog="sarapshy",
         description="Sarapshy — AI-агент статической проверки требований (ISO/IEC/IEEE 29148, IEEE 830).")
     p.add_argument("input", help="путь к документу требований (.md, .txt, .pdf, .docx)")
     p.add_argument("output", nargs="?", default="reports/report.md",
                    help="путь к файлу отчёта (.md; рядом создаются .html и .json). По умолчанию reports/report.md")
-    p.add_argument("--model", help="модель LLM (по умолчанию из .env, иначе gemini-2.5-flash)")
+    p.add_argument("--model", help="модель LLM (по умолчанию из .env, иначе gemini-3.5-flash-lite)")
+    p.add_argument("--strong-model", help="модель для шагов анализа (по умолчанию GEMINI_STRONG_MODEL из .env)")
     p.add_argument("--provider", choices=["gemini", "openai"], help="провайдер LLM (по умолчанию gemini)")
     p.add_argument("--offline", action="store_true", help="без LLM: только детерминированные проверки")
     p.add_argument("--no-cache", action="store_true", help="не использовать кэш ответов LLM")
@@ -26,19 +28,20 @@ def main(argv=None) -> int:
 
     load_dotenv()
     from . import pipeline, report
-    from .llm import LLMError, from_env
+    from .llm import LLMError, from_env, strong_from_env
 
-    llm = None
+    llm = strong = None
     if not a.offline:
         try:
             llm = from_env(a.model, a.provider, use_cache=not a.no_cache, verbose=not a.quiet)
+            strong = strong_from_env(llm, a.strong_model)
         except LLMError as e:
             print(f"Ошибка: {e}\nСкопируйте .env.example в .env и укажите ключ, либо запустите с --offline.",
                   file=sys.stderr)
             return 2
-    print(f"Sarapshy · модель: {llm.label if llm else 'офлайн'}")
+    print(f"Sarapshy · модель: {llm.label if llm else 'офлайн'}" + (f", анализ: {strong.label}" if strong and strong is not llm else ""))
     try:
-        rep = pipeline.run(a.input, llm, offline=a.offline)
+        rep = pipeline.run(a.input, llm, offline=a.offline, strong=strong)
     except LLMError as e:
         print(f"Ошибка LLM: {e}", file=sys.stderr)
         return 3
